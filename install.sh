@@ -53,7 +53,7 @@ mkdir -p "$BIN" "$DATA"
 # --- 2. App Mac Cleaner (dashboard)
 if [ "$DO_APP" = 1 ]; then
   say "App Mac Cleaner (Universal)"
-  ./scripts/make-app.sh
+  if [ -e "$ROOT/.git" ]; then BUILT_FROM="$ROOT" ./scripts/make-app.sh; else ./scripts/make-app.sh; fi   # a clone: the app remembers it and updates through it
   mkdir -p "$HOME/Applications"
   rm -rf "$HOME/Applications/MacCleaner.app"
   cp -R build/MacCleaner.app "$HOME/Applications/MacCleaner.app"

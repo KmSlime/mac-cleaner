@@ -1238,7 +1238,7 @@ const ST = { upd: null, adm: null, form: null, busy: '', confirm: false, err: {}
 const settingsOpen = () => $('#drawer').classList.contains('on') && !!$('#stg');
 const ask = (kind, o) => post(kind + ':' + JSON.stringify(o));
 const ADMIN_EXPLAIN = 'Cấp quyền = ghi một dòng cho mỗi lệnh vào /etc/sudoers.d/mac-cleaner: chỉ user này, đúng lệnh và tham số bên dưới, không lệnh nào khác. macOS hỏi mật khẩu quản trị một lần; Mac Cleaner không lưu mật khẩu ở đâu cả. Thu hồi bất cứ lúc nào.';
-const UPD_KIND = { source: 'bản clone git — cập nhật bằng git (fast-forward tới tag) rồi install.sh', app: 'app tải về — tải bản phát hành từ GitHub, kiểm SHA-256 và chữ ký, app cũ vào Thùng rác', other: 'không rõ kiểu cài — cập nhật tay từ trang phát hành' };
+const UPD_KIND = { source: 'bản clone git — cập nhật bằng git (fast-forward) rồi install.sh cài lại app và lệnh mac-cleaner đã cài từ bản clone đó', app: 'app tải về — tải bản phát hành từ GitHub, kiểm SHA-256 và chữ ký, app cũ vào Thùng rác', other: 'không rõ kiểu cài — cập nhật tay từ trang phát hành' };
 // Mac Cleaner's schedules already on this machine (status.schedules, label local.maccleaner.<name>): this install's or an older install's.
 const SCHED = { current: ['safe', 'bản đang cài'], old: ['old', 'script cũ'], custom: ['', 'lệnh riêng'] };
 const SCHED_NOTE = { old: 'Trỏ tới bản Mac Cleaner khác hoặc đã không còn — Sửa để lịch chạy script của bản đang cài.',
@@ -1275,14 +1275,14 @@ function renderSettings() {
       <dt>Đang dùng</dt><dd>${esc(u.version || '—')}</dd>
       <dt>Bản mới nhất</dt><dd>${last && last.latest ? esc(last.latest) + (last.update ? ' — có bản mới' : ' — đang ở bản mới nhất') : last && last.error ? 'lần kiểm gần nhất lỗi: ' + esc(last.error) : 'chưa kiểm'}</dd>
       <dt>Kiểm lúc</dt><dd>${last && last.checked_at ? fWhen(last.checked_at * 1000) : '—'}</dd>
-      <dt>Kiểu cài</dt><dd style="font-family:var(--sans);word-break:normal">${esc(UPD_KIND[u.kind] || '—')}</dd>
+      <dt>Kiểu cài</dt><dd style="font-family:var(--sans);word-break:normal">${esc(UPD_KIND[u.kind] || '—')}${u.follows ? ` · theo nhánh <b>${esc(u.follows)}</b> của ${esc(u.clone || '')}` : ''}</dd>
     </dl>
     <div class="actions">
       <button class="btn" data-upd="check" ${off}>${b === 'check' ? 'Đang kiểm tra…' : 'Kiểm tra ngay'}</button>
       ${can ? `<button class="btn primary" data-upd="apply" ${off}>${b === 'apply' ? 'Đang cập nhật…' : ST.confirm ? `Bấm lần nữa để cài ${esc(last.latest)}` : `Cập nhật lên ${esc(last.latest)}`}</button>` : ''}
       ${last && last.update && last.url ? `<button class="btn" data-copy="${esc(last.url)}">Copy link bản phát hành</button>` : ''}
     </div>
-    ${ST.confirm ? `<div class="sub" style="margin-top:10px">Sẽ cài bản ${esc(last?.latest)}: ${esc(UPD_KIND[u.kind] || '')}. Tiến độ hiện ở Terminal; ${u.kind === 'app' ? 'xong thì app tự mở lại' : 'xong thì mở lại app để dùng bản mới'}.</div>` : ''}
+    ${ST.confirm ? `<div class="sub" style="margin-top:10px">Sẽ cài bản ${esc(last?.latest)}: ${esc(UPD_KIND[u.kind] || '')}. Tiến độ hiện ở Terminal; ${u.bundle ? 'xong thì app tự mở lại' : 'xong thì mở lại app để dùng bản mới'}.</div>` : ''}
     <h3>Tự kiểm tra theo lịch <span class="pill ${u.auto ? 'safe' : ''}"><i></i>${u.auto ? 'đang bật' : 'đang tắt'}</span></h3>
     <div class="note">${esc(u.consent || '')}</div>
     <div class="sform">
@@ -1321,7 +1321,7 @@ window.settings = (kind, action, res) => {
     }
     else if (action === 'schedule-edit' || action === 'schedule-remove') { ST.sedit = null; ST.form = null; toast(action === 'schedule-edit' ? `Đã sửa lịch ${res.label}` : `Đã xoá lịch ${res.label}`); }
     else if (action === 'check') { if (ST.upd) ST.upd.last = res; toast(res.update ? `Có bản mới ${res.latest}` : `Đang ở bản mới nhất (${res.current})`); }
-    else if (action === 'apply') toast(res.status !== 'ok' ? `Đang ở bản mới nhất (${res.version})` : `Đã cập nhật lên ${res.version} — ${res.kind === 'app' ? 'đang mở lại app…' : 'mở lại app để dùng bản mới'}`);
+    else if (action === 'apply') toast(res.status !== 'ok' ? `Đang ở bản mới nhất (${res.version})` : `Đã cập nhật lên ${res.version} — ${res.kind === 'app' || ST.upd?.bundle ? 'đang mở lại app…' : 'mở lại app để dùng bản mới'}`);
     else { ST.form = null; toast(action === 'on' ? 'Đã bật tự kiểm tra theo lịch' : 'Đã tắt tự kiểm tra'); }
   } else if (action === 'list') ST.adm = Array.isArray(res) ? res : [];
   else toast(action === 'grant' ? 'Đã cấp quyền' : 'Đã thu hồi quyền');

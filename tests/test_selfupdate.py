@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -182,11 +183,30 @@ class ApplySource(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Fake(d, "source")
             _, rel = SU.check(f.env)
-            self.assertEqual(SU.apply(f.env, rel, log=lambda m: None)["status"], "preview")
-            self.assertEqual(len(f.calls), 1)  # only `git status`
+            pre = SU.apply(f.env, rel, log=lambda m: None)
+            self.assertEqual(pre["status"], "preview")
+            self.assertEqual([c[3] for c in f.calls], ["symbolic-ref", "status"])  # read-only: which branch, clean tree?
             SU.apply(f.env, rel, yes=True, log=lambda m: None)
-            self.assertIn([SU.GIT, "-C", f.root, "merge", "--ff-only", "refs/tags/v" + NEXT], f.calls)
+            self.assertEqual(f.calls[-1], [SU.GIT, "-C", f.root, "merge", "--ff-only", "refs/tags/v" + NEXT])
+            self.assertIn("không chạy install.sh", pre["steps"][-1])  # install.sh never installed from this clone
+
+    def test_install_sh_runs_again_only_for_what_it_installed(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Fake(d, "source")
+            wrapper = os.path.join(f.home, ".local", "bin", "mac-cleaner")
+            os.makedirs(os.path.dirname(wrapper))
+            with open(wrapper, "w") as w:
+                w.write(f'#!/bin/bash\nexec python3 "{f.root}/maccleaner.py" "$@"\n')
+            _, rel = SU.check(f.env)
+            SU.apply(f.env, rel, yes=True, log=lambda m: None)
+            self.assertEqual(f.calls[-1], ["/bin/bash", os.path.join(f.root, "install.sh"), "--no-app"])  # no app installed
+            os.makedirs(os.path.join(f.home, "Applications", "MacCleaner.app"))
+            SU.apply(f.env, rel, yes=True, log=lambda m: None)
             self.assertEqual(f.calls[-1], ["/bin/bash", os.path.join(f.root, "install.sh")])
+            with open(wrapper, "w") as w:   # the command of another clone: nothing of this one to refresh
+                w.write('#!/bin/bash\nexec python3 "/somewhere/else/maccleaner.py" "$@"\n')
+            SU.apply(f.env, rel, yes=True, log=lambda m: None)
+            self.assertEqual(f.calls[-1][3], "merge")
 
     def test_dirty_tree_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as d:
@@ -195,7 +215,7 @@ class ApplySource(unittest.TestCase):
             _, rel = SU.check(f.env)
             with self.assertRaises(SU.UpdateError):
                 SU.apply(f.env, rel, yes=True, log=lambda m: None)
-            self.assertEqual(len(f.calls), 1)
+            self.assertEqual([c[3] for c in f.calls], ["symbolic-ref", "status"])
 
     def test_other_install_kind_only_points_to_the_release(self):
         with tempfile.TemporaryDirectory() as d:
@@ -204,6 +224,163 @@ class ApplySource(unittest.TestCase):
             with self.assertRaises(SU.UpdateError) as cm:
                 SU.apply(f.env, rel, yes=True)
             self.assertIn(rel["url"], str(cm.exception))
+
+
+def git(cwd, *args):
+    r = subprocess.run([SU.GIT, "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+class Fork:
+    """A real repository and a clone that follows its branch, both in temp dirs (local paths, no network).
+    git runs for real; install.sh is only recorded."""
+
+    def __init__(self, tmp):
+        self.up, self.clone, self.home = (os.path.join(tmp, n) for n in ("upstream", "clone", "home"))
+        os.makedirs(os.path.join(self.up, "mclib"))
+        git(self.up, "init", "-q", "-b", "develop")
+        self.release("1.0.0")
+        git(tmp, "clone", "-q", self.up, self.clone)
+        self.ran = []
+        self.env = self.env_at(self.clone)
+
+    def env_at(self, root):
+        return SU.Env(root=root, data=os.path.join(self.home, "data"), home=self.home, opener=self.no_github,
+                      call=self.call, trash=lambda p: "no Trash in this test", running=lambda: set())
+
+    def release(self, version):
+        for name, text in (("mclib/__init__.py", f'__version__ = "{version}"\n'), ("install.sh", "#!/bin/bash\n")):
+            with open(os.path.join(self.up, name), "w") as f:
+                f.write(text)
+        git(self.up, "add", "-A")
+        git(self.up, "commit", "-q", "--allow-empty", "-m", version)
+        return git(self.up, "rev-parse", "HEAD")
+
+    def call(self, cmd, timeout=60, cwd=None):
+        if cmd[0] == "/bin/bash":
+            self.ran.append(cmd[1:])
+            return 0, ""
+        return SU._call(cmd, timeout, cwd)
+
+    def no_github(self, req, timeout=None):
+        raise AssertionError("a clone that follows its own branch asked GitHub: " + req.full_url)
+
+    def app(self, folder, commit):
+        """An app that install.sh built from the clone at `commit` → its Resources folder."""
+        res = os.path.join(folder, "MacCleaner.app", "Contents", "Resources")
+        os.makedirs(res)
+        with open(os.path.join(res, SU.MARK), "w") as f:
+            f.write(f"{self.clone}\n{commit}\n")
+        return res
+
+
+class FollowsItsBranch(unittest.TestCase):
+    """A clone whose branch tracks another repository than this project's (a fork, a private edition)."""
+
+    def test_checks_and_fast_forwards_to_the_branch_it_tracks(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            last, _ = SU.check(k.env)
+            self.assertEqual((last["update"], last["follows"], last["url"]), (False, "origin/develop", ""))
+            self.assertTrue(last["latest"].startswith("1.0.0+"), last)
+            head = k.release("1.1.0")
+            last, rel = SU.check(k.env)
+            self.assertTrue(last["update"] and last["latest"] == "1.1.0+" + head[:7], last)
+            pre = SU.apply(k.env, rel, log=lambda m: None)
+            self.assertEqual(pre["steps"][:2], ["git fetch origin", "git merge --ff-only origin/develop"])
+            self.assertNotEqual(git(k.clone, "rev-parse", "HEAD"), head)   # a preview moves nothing
+            self.assertEqual(SU.apply(k.env, rel, yes=True, log=lambda m: None)["restart"], True)
+            self.assertEqual((git(k.clone, "rev-parse", "HEAD"), k.ran), (head, []))
+            self.assertFalse(SU.check(k.env)[0]["update"])
+            st = SU.status(k.env)
+            self.assertEqual((st["kind"], st["follows"], st["clone"]), ("source", "origin/develop", k.clone))
+            self.assertIn("git fetch origin", st["consent"])
+
+    def test_same_version_number_but_a_newer_commit_is_an_update(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            k.release("1.0.0")
+            self.assertTrue(SU.check(k.env)[0]["update"])
+
+    def test_local_commits_are_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            git(k.clone, "commit", "-q", "--allow-empty", "-m", "mine")
+            mine = git(k.clone, "rev-parse", "HEAD")
+            k.release("1.1.0")
+            _, rel = SU.check(k.env)
+            with self.assertRaises(SU.UpdateError):
+                SU.apply(k.env, rel, yes=True, log=lambda m: None)
+            self.assertEqual((git(k.clone, "rev-parse", "HEAD"), k.ran), (mine, []))
+
+    def test_the_project_s_own_repository_means_releases(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            for url, follows in (("https://github.com/KmSlime/mac-cleaner.git", False), ("git@github.com:KmSlime/mac-cleaner", False),
+                                 ("https://github.com/kmslime/Mac-Cleaner/", False), ("https://github.com/KmSlime/mac-cleaner-fork.git", True),
+                                 ("https://github.com/someone/mac-cleaner.git", True)):
+                git(k.clone, "remote", "set-url", "origin", url)
+                self.assertEqual(SU.upstream(k.env, k.clone) == ("origin/develop", "origin"), follows, url)
+            git(k.clone, "checkout", "-q", "--detach")   # no branch (e.g. checked out at a tag) → releases
+            self.assertIsNone(SU.upstream(k.env, k.clone))
+
+    def test_a_login_in_a_remote_url_is_not_repeated(self):
+        env = SU.Env(root="/x", data="/x", home="/x", call=lambda cmd, timeout=60, cwd=None: (
+            128, "fatal: unable to access 'https://bob:tok123@example.invalid/x.git/'"))
+        self.assertEqual(SU._git(env, "/x", "fetch", "origin"), (128, "fatal: unable to access 'https://example.invalid/x.git/'"))
+
+
+class AppBuiltFromAClone(unittest.TestCase):
+    """install.sh records the clone in the app it builds (Resources/built-from): that app updates through the clone."""
+
+    def test_updates_the_clone_and_runs_install_sh_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            res = k.app(os.path.join(k.home, "Applications"), git(k.clone, "rev-parse", "HEAD"))
+            env = k.env_at(res)
+            self.assertEqual((SU.install_kind(res), SU.clone_root(res), SU.status(env)["bundle"]), ("source", k.clone, True))
+            self.assertFalse(SU.check(env)[0]["update"])
+            head = k.release("1.1.0")
+            last, rel = SU.check(env)
+            self.assertTrue(last["update"])
+            self.assertTrue(SU.replaces_app(env))
+            self.assertEqual(SU.apply(env, rel, yes=True, log=lambda m: None)["steps"][-1], "./install.sh")
+            self.assertEqual((git(k.clone, "rev-parse", "HEAD"), k.ran), (head, [[os.path.join(k.clone, "install.sh")]]))
+
+    def test_a_clone_moved_by_hand_still_means_install_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            env = k.env_at(k.app(os.path.join(k.home, "Applications"), git(k.clone, "rev-parse", "HEAD")))
+            k.release("1.1.0")
+            git(k.clone, "pull", "-q")   # the clone is at its branch, the app is still the old build
+            last, rel = SU.check(env)
+            self.assertEqual((last["update"], rel["behind"]), (True, 0))
+            SU.apply(env, rel, yes=True, log=lambda m: None)
+            self.assertEqual(len(k.ran), 1)
+
+    def test_an_app_moved_out_of_the_install_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            k = Fork(d)
+            env = k.env_at(k.app(os.path.join(d, "Elsewhere"), git(k.clone, "rev-parse", "HEAD")))
+            k.release("1.1.0")
+            _, rel = SU.check(env)
+            with self.assertRaises(SU.UpdateError) as cm:
+                SU.apply(env, rel, yes=True, log=lambda m: None)
+            self.assertIn("install.sh", str(cm.exception))
+            self.assertEqual(k.ran, [])
+
+    def test_only_install_sh_writes_the_mark(self):
+        with open(os.path.join(REPO, "install.sh"), encoding="utf-8") as f:
+            self.assertIn('BUILT_FROM="$ROOT" ./scripts/make-app.sh', f.read())
+        with open(os.path.join(REPO, "scripts", "make-app.sh"), encoding="utf-8") as f:
+            make = f.read()
+        self.assertIn('if [ -n "${BUILT_FROM:-}" ]; then', make)   # a release build (no BUILT_FROM) carries no path
+        self.assertIn(f'Resources/{SU.MARK}"', make)
+        with tempfile.TemporaryDirectory() as d:   # an app without the mark is a release app
+            f = Fake(d, "app")
+            self.assertEqual((SU.install_kind(f.root), SU.built_from(f.root)), ("app", (None, None)))
 
 
 class Schedule(unittest.TestCase):

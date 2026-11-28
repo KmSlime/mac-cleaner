@@ -121,6 +121,14 @@ mac-cleaner self-update schedule remove <nhãn> [--yes]                         
 mac-cleaner --version                         # đang cài bản nào
 ```
 
+**Từ 1.15.0, một lần cập nhật cài lại đúng những gì `install.sh` đã cài** — dù bạn bấm *Cập nhật* trong app hay gõ lệnh:
+
+- App do `install.sh` build ghi nhớ bản clone đã sinh ra nó. Cập nhật từ app đó = `git` đưa bản clone lên bản mới, rồi `install.sh` chạy lại: build app mới, thay app ở `~/Applications`, lệnh `mac-cleaner` cũng là bản mới; xong thì app tự mở lại. (App tải từ trang phát hành vẫn cập nhật bằng gói zip như trước.)
+- Chỉ cài lệnh (`./install.sh --no-app`) thì lần cập nhật không tự build thêm app. Chưa từng chạy `install.sh` — chỉ gọi `python3 maccleaner.py` trong bản clone — thì cập nhật chỉ là `git`, không cài thêm gì.
+- Bản clone có thay đổi chưa commit, hoặc có commit riêng không fast-forward được: dừng, không ghi đè.
+
+**Bản clone của một repo khác (fork, bản riêng của bạn):** khi nhánh đang checkout theo dõi một remote không phải `KmSlime/mac-cleaner`, `self-update` đi theo **chính nhánh đó** thay vì bản phát hành ở đây: kiểm tra = `git fetch <remote>`, cập nhật = fast-forward tới nhánh rồi `install.sh` như trên. "Bản mới" là khi bản clone đứng sau nhánh, hoặc app được build từ commit khác với commit hiện tại của bản clone. Dòng *Kiểu cài* trong Cài đặt và `self-update status` ghi rõ đang theo nhánh nào.
+
 Sau khi cập nhật, macOS có thể hỏi lại vài quyền (Full Disk Access, Automation) vì app ký ad-hoc.
 
 ---
@@ -343,7 +351,7 @@ Những lệnh phải duyệt: `mac-cleaner clean|uninstall … --yes`, `startup
 
 **Cập nhật xong macOS hỏi lại quyền?** App ký ad-hoc nên sau khi thay app, macOS có thể hỏi lại Full Disk Access, Automation.
 
-**Cập nhật trong app có cập nhật lệnh `mac-cleaner` không?** Không. App ở `~/Applications` và bản clone chứa lệnh `mac-cleaner` là hai bản cài riêng: cập nhật từ app chỉ thay app; `mac-cleaner self-update apply --yes` từ bản clone cập nhật cả hai.
+**Cập nhật trong app có cập nhật lệnh `mac-cleaner` không?** Có, nếu app do `install.sh` bản 1.15.0 trở lên build: app cập nhật qua bản clone nên cả app lẫn lệnh `mac-cleaner` cùng lên bản mới ([mục 2](#cài-bằng-installsh-có-lệnh-mac-cleaner)). App tải từ trang phát hành, và app do `install.sh` bản cũ hơn build, chỉ thay chính nó; khi đó chạy `mac-cleaner self-update apply --yes` một lần để cập nhật cả hai.
 
 **Không đo được Thùng rác, một số cache hệ thống từ chối dọn?** Mac Cleaner không dùng `sudo` (ngoài mấy lệnh cố định bạn tự cấp ở mục 6): `/Library/Caches` của root và cache hệ thống có thể từ chối; đo Thùng rác cần cấp Full Disk Access cho terminal.
 

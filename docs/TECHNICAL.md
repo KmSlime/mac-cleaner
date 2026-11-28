@@ -218,9 +218,23 @@ trusts the system roots.
 
 - `self-update check` asks `api.github.com` for the latest release; `self-update apply` previews the steps, `--yes`
   performs them.
-- Git clone: `git fetch --tags`, fast-forward to exactly that tag, then `install.sh` again (refused while there are
-  uncommitted changes).
-- Downloaded app: fetch `MacCleaner-<version>-macos-universal.zip` + `.sha256` from the release; check SHA-256, bundle
+- Git clone (`install_kind` = `source`): `git fetch --tags`, fast-forward to exactly that tag (refused while there are
+  uncommitted changes, or when local commits make a fast-forward impossible), then `install.sh` again **the way it was
+  used** (`installer()`, since 1.15.0): app + command when `~/Applications/MacCleaner.app` exists, `--no-app` when only
+  the `mac-cleaner` command in `~/.local/bin` points at this clone, and not at all when install.sh never installed from
+  this clone — then the clone itself is the install and nothing is added.
+- App built by `install.sh` (since 1.15.0): `install.sh` passes `BUILT_FROM=<clone>` to `make-app.sh`, which writes
+  `Contents/Resources/built-from` (line 1 the clone's path, line 2 its commit) before signing. Such an app is a
+  `source` install too: it updates through that clone and runs `install.sh` again, so the app and the command move
+  together, and the host relaunches the new copy. A release build never sets `BUILT_FROM` (no build-machine path in a
+  published app). An app that was moved out of `~/Applications` is refused: `install.sh` would install beside it.
+- A clone that follows another repository (since 1.15.0): when the checked-out branch tracks a remote whose URL is not
+  this repository (`upstream()` — a fork, a private edition), the clone follows **that branch**, not the releases
+  here. `check` is one `git fetch <remote>` (no request to `api.github.com`); the version shown is
+  `<X.Y.Z>+<short commit>`; it is an update when the clone is behind the branch, or when the app was built from another
+  commit than the clone's `HEAD`. `apply` fast-forwards to the branch. A login inside a remote URL is cut out of every
+  message (`_git`). A detached `HEAD` or a branch without upstream follows the releases.
+- Downloaded app (a release zip, no `built-from`): fetch `MacCleaner-<version>-macos-universal.zip` + `.sha256` from the release; check SHA-256, bundle
   id, version and code signature; the old app goes to the Trash, then the new one takes its place.
 - Scheduled check, **off by default and only with consent**: `self-update auto on --yes` (or the consent box in
   Settings) creates the user LaunchAgent `local.maccleaner.selfupdate`, daily or every Monday at the chosen time

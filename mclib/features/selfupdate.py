@@ -17,10 +17,16 @@ The schedule is one user LaunchAgent (no sudo). `auto off` removes it.
 older install or made by another tool — so a new install can show them, repoint them at its own script, or remove them.
 
 How an update is installed depends on where this copy lives:
-  source  (git clone + install.sh)  git fetch --tags, fast-forward to the release tag, re-run install.sh
-  app     (inside MacCleaner.app)   download the release zip, check its .sha256, bundle id, version and code signature,
-                                    move the old app to the Trash and put the new one in its place
-  other                             not updated automatically; the release URL is printed
+  source  (a git clone, or the app install.sh built from one — the app records its clone in Resources/built-from)
+          git fetch, fast-forward the clone, then install.sh again the way it was used (app + `mac-cleaner` command,
+          only the command, or nothing when install.sh never installed from this clone)
+  app     (MacCleaner.app from a release zip)  download the release zip, check its .sha256, bundle id, version and
+          code signature, move the old app to the Trash and put the new one in its place
+  other   not updated automatically; the release URL is printed
+
+Which version a clone moves to: the latest release tag of this project — unless the checked-out branch tracks a remote
+that is not this project's repository (a fork, a private edition): then it follows that branch (`git fetch <remote>`,
+fast-forward to it), and "newer" means the clone is behind it or the app was built from another commit.
 """
 import argparse
 import hashlib
@@ -55,13 +61,16 @@ MAX_ZIP = 200 << 20
 EVERY = ("daily", "weekly")
 DEFAULTS = {"auto": False, "every": "daily", "at": "09:00", "install": False}
 SCRIPT = "maccleaner.py"
+MARK = "built-from"   # in the Resources of an app install.sh built: line 1 the clone's path, line 2 its commit
+OWN_REMOTE = re.compile(rf"github\.com[:/]{re.escape(REPO)}(\.git)?/?$", re.I)
 OWN_PREFIX = BUNDLE_ID + "."   # a schedule is Mac Cleaner's only when its label carries this prefix
 STATES = {"current": "script của bản đang cài", "old": "script cũ (bản cài khác hoặc không còn)",
           "custom": "lệnh riêng (không gọi thẳng maccleaner.py)"}
 GIT, DITTO, CODESIGN, LAUNCHCTL, OSASCRIPT = ("/usr/bin/git", "/usr/bin/ditto", "/usr/bin/codesign", "/bin/launchctl",
                                               "/usr/bin/osascript")
-CONSENT = ("Bật tự kiểm tra nghĩa là bạn cho phép Mac Cleaner tự kết nối mạng theo lịch: mỗi lần một request HTTPS tới "
-           "api.github.com để đọc số phiên bản mới nhất (không gửi dữ liệu nào của máy). Lịch chạy bằng một LaunchAgent "
+ASKS = "một request HTTPS tới api.github.com"   # what one check sends; a clone that follows its own branch fetches instead
+CONSENT = (f"Bật tự kiểm tra nghĩa là bạn cho phép Mac Cleaner tự kết nối mạng theo lịch: mỗi lần {ASKS} "
+           "để đọc số phiên bản mới nhất (không gửi dữ liệu nào của máy). Lịch chạy bằng một LaunchAgent "
            "của user (không sudo); tắt bất cứ lúc nào bằng `self-update auto off`.")
 
 
@@ -91,12 +100,57 @@ class Env:
         self.running = running or S.running_bundle_ids
 
 
+def built_from(root):
+    """(clone, commit) an app records when install.sh built it from a git clone; (None, None) for any other copy."""
+    try:
+        with open(os.path.join(root, MARK), encoding="utf-8") as f:
+            lines = f.read().split("\n") + [""]
+    except OSError:
+        return None, None
+    return (lines[0].strip(), lines[1].strip() or None) if os.path.isabs(lines[0].strip()) else (None, None)
+
+
+def clone_root(root):
+    """The git clone this copy is updated through: itself, or the clone its app was built from. None: no clone."""
+    return root if os.path.exists(os.path.join(root, ".git")) else built_from(root)[0]
+
+
+def in_bundle(root):
+    return root.rstrip("/").endswith(".app/Contents/Resources")
+
+
 def install_kind(root):
-    if os.path.exists(os.path.join(root, ".git")):
+    if clone_root(root):
         return "source"
-    if root.rstrip("/").endswith(".app/Contents/Resources"):
+    if in_bundle(root):
         return "app"
     return "other"
+
+
+def _git(env, root, *args, timeout=30):
+    """git in the clone → (exit code, output without the login a remote URL may carry)."""
+    rc, out = env.call([GIT, "-C", root, *args], timeout=timeout)
+    return rc, re.sub(r"://[^/@\s]+@", "://", out.strip())
+
+
+def upstream(env, root):
+    """(ref, remote) of the branch the clone's HEAD tracks, when that remote is not this project's repository: a fork
+    or a private edition follows its own branch. None: follow this project's releases. Local git only."""
+    rc, head = _git(env, root, "symbolic-ref", "-q", "HEAD")
+    if rc != 0 or not head:
+        return None
+    rc, out = _git(env, root, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:short)", head)
+    remote, _, ref = out.partition("\t")
+    if rc != 0 or not remote or not ref:
+        return None
+    rc, url = env.call([GIT, "-C", root, "remote", "get-url", remote], timeout=30)
+    return None if rc != 0 or OWN_REMOTE.search(url.strip()) else (ref, remote)
+
+
+def consent(env):
+    clone = clone_root(env.root)
+    up = upstream(env, clone) if clone else None
+    return CONSENT.replace(ASKS, f"một lệnh `git fetch {up[1]}` trong bản clone {clone}") if up else CONSENT
 
 
 # ---------- settings ----------
@@ -126,10 +180,12 @@ def agent_path(env):
 
 
 def status(env):
-    cfg = load_config(env)
+    cfg, clone = load_config(env), clone_root(env.root)
+    up = upstream(env, clone) if clone else None
     return {"version": mclib.__version__, "kind": install_kind(env.root), "auto": bool(cfg["auto"]), "every": cfg["every"],
             "at": cfg["at"], "install": bool(cfg["install"]), "agent": os.path.exists(agent_path(env)),
-            "last": cfg.get("last"), "consent": CONSENT, "schedules": schedules(env)}
+            "last": cfg.get("last"), "consent": consent(env), "schedules": schedules(env),
+            "clone": clone, "follows": up[0] if up else None, "bundle": in_bundle(env.root)}
 
 
 # ---------- network ----------
@@ -167,12 +223,42 @@ def fetch_latest(env):
     return {"version": tag.lstrip("v"), "tag": tag, "url": f"https://github.com/{REPO}/releases/tag/{tag}", "assets": assets}
 
 
+def fetch_branch(env, root, ref, remote):
+    """One `git fetch` of the remote the clone follows → what its branch holds, in the shape of fetch_latest.
+    version is "<X.Y.Z>+<commit>": two commits of that branch may carry the same version number."""
+    rc, out = _git(env, root, "fetch", "--quiet", remote, timeout=180)
+    if rc != 0:
+        raise UpdateError(f"git fetch {remote} lỗi trong {root}: {out[-200:]}")
+    (rc1, behind), (rc2, src), (rc3, sha), (rc4, head) = (
+        _git(env, root, "rev-list", "--count", f"HEAD..{ref}"), _git(env, root, "show", f"{ref}:mclib/__init__.py"),
+        _git(env, root, "rev-parse", "--short", ref), _git(env, root, "rev-parse", "HEAD"))
+    m = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', src, re.M)
+    if rc1 or rc2 or rc3 or rc4 or not behind.isdigit() or not m:
+        raise UpdateError(f"không đọc được nhánh {ref} trong bản clone {root}")
+    return {"version": f"{m.group(1)}+{sha}", "tag": ref, "remote": remote, "behind": int(behind), "head": head,
+            "url": "", "assets": {}}
+
+
+def latest(env):
+    """The newest version this copy can move to → (release, is it an update?)."""
+    clone = clone_root(env.root)
+    up = upstream(env, clone) if clone else None
+    if not up:
+        rel = fetch_latest(env)
+        return rel, newer(rel["version"], mclib.__version__)
+    rel, built = fetch_branch(env, clone, *up), built_from(env.root)[1]
+    # behind its branch, or (an app) built from another commit than the clone is at now → install.sh has to run again
+    return rel, rel["behind"] > 0 or bool(built and built != rel["head"])
+
+
 def check(env, now=None):
-    """Ask GitHub, remember the answer in the settings file → (last, release or None)."""
+    """Ask GitHub (or fetch the branch the clone follows), remember the answer in the settings file → (last, release or None)."""
     last, rel = {"checked_at": int(now if now is not None else time.time()), "current": mclib.__version__}, None
     try:
-        rel = fetch_latest(env)
-        last.update(latest=rel["version"], update=newer(rel["version"], mclib.__version__), url=rel["url"])
+        rel, update = latest(env)
+        last.update(latest=rel["version"], update=update, url=rel["url"])
+        if rel.get("remote"):
+            last["follows"] = rel["tag"]
     except UpdateError as e:
         last["error"] = str(e)
     cfg = load_config(env)
@@ -182,9 +268,39 @@ def check(env, now=None):
 
 
 # ---------- install ----------
+def installed_app(env):
+    return os.path.join(env.home, "Applications", "MacCleaner.app")   # where install.sh puts the app
+
+
+def installer(env, root):
+    """Arguments for running install.sh again after the clone moved, so it refreshes what it installed before and adds
+    nothing: [] app + command, ["--no-app"] only the command. None: install.sh never installed from this clone (no
+    app built from it runs this, no `mac-cleaner` command points at it) — the clone itself is the install."""
+    if built_from(env.root)[0]:
+        return []
+    try:
+        with open(os.path.join(env.home, ".local", "bin", "mac-cleaner"), encoding="utf-8") as f:
+            if os.path.join(root, SCRIPT) not in f.read():
+                return None
+    except OSError:
+        return None
+    return [] if os.path.exists(installed_app(env)) else ["--no-app"]
+
+
 def _apply_source(env, rel, yes, log):
-    root, tag = env.root, rel["tag"]
-    steps = ["git fetch --tags origin", f"git merge --ff-only {tag}", "./install.sh"]
+    root, tag, remote = clone_root(env.root), rel["tag"], rel.get("remote")
+    if in_bundle(env.root) and os.path.realpath(env.root) != os.path.realpath(os.path.join(installed_app(env), "Contents", "Resources")):
+        raise UpdateError(f"app này không nằm ở {installed_app(env)} (nơi install.sh cài) — chạy ./install.sh trong {root} "
+                          "rồi mở bản ở đó")
+    again = installer(env, root)
+    cmds = [([GIT, "-C", root, "fetch", remote] if remote else [GIT, "-C", root, "fetch", "--tags", "origin"], 180),
+            ([GIT, "-C", root, "merge", "--ff-only", tag if remote else f"refs/tags/{tag}"], 60)]
+    steps = [f"git fetch {remote}" if remote else "git fetch --tags origin", f"git merge --ff-only {tag}"]
+    if again is None:
+        steps.append("không chạy install.sh — chưa cài app hay lệnh mac-cleaner từ bản clone này")
+    else:
+        cmds.append((["/bin/bash", os.path.join(root, "install.sh"), *again], 3600))
+        steps.append(" ".join(["./install.sh", *again]))
     rc, out = env.call([GIT, "-C", root, "status", "--porcelain", "--untracked-files=no"], timeout=30)
     if rc != 0:
         raise UpdateError(f"không đọc được trạng thái git của {root}: {out[-200:]}")
@@ -192,9 +308,7 @@ def _apply_source(env, rel, yes, log):
         raise UpdateError(f"{root} có thay đổi chưa commit — commit hoặc stash rồi chạy lại (không tự ghi đè)")
     if not yes:
         return {"status": "preview", "kind": "source", "version": rel["version"], "steps": steps, "restart": False}
-    for cmd, timeout in (([GIT, "-C", root, "fetch", "--tags", "origin"], 180),
-                         ([GIT, "-C", root, "merge", "--ff-only", f"refs/tags/{tag}"], 60),
-                         (["/bin/bash", os.path.join(root, "install.sh")], 3600)):
+    for cmd, timeout in cmds:
         log("$ " + " ".join(cmd))
         rc, out = env.call(cmd, timeout=timeout, cwd=root)
         if rc != 0:
@@ -254,6 +368,12 @@ def apply(env, rel, yes=False, log=print):
     raise UpdateError(f"bản cài này không phải git clone hay .app nên không tự cập nhật được — tải bản mới ở {rel['url']}")
 
 
+def replaces_app(env):
+    """Would an update put a new MacCleaner.app in place of the installed one?"""
+    clone = clone_root(env.root)
+    return installer(env, clone) == [] if clone else install_kind(env.root) == "app"
+
+
 # ---------- schedule ----------
 def parse_at(text):
     m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(text or ""))
@@ -289,7 +409,7 @@ def auto_on(env, every=None, at=None, install=None, yes=False):
     every, at = every or cfg["every"], at or cfg["at"]
     install = cfg["install"] if install is None else bool(install)
     agent, path = build_agent(env, every, at), agent_path(env)
-    plan = {"every": every, "at": at, "install": install, "agent": path, "consent": CONSENT}
+    plan = {"every": every, "at": at, "install": install, "agent": path, "consent": consent(env)}
     if not yes:
         return {"status": "preview", **plan}
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -456,7 +576,7 @@ def run(env, log=print):
         log(f"Có bản mới {version} — chỉ báo (chưa bật tự cài).")
         notify(env, f"Có bản mới {version}. Mở Mac Cleaner → Cập nhật, hoặc chạy: mac-cleaner self-update apply --yes")
         return 0
-    if install_kind(env.root) == "app" and BUNDLE_ID in env.running():
+    if replaces_app(env) and BUNDLE_ID in env.running():
         log(f"Có bản mới {version} nhưng app đang mở — để lần sau.")
         notify(env, f"Có bản mới {version}. Bấm Cập nhật trong Mac Cleaner, hoặc đóng app để lần kiểm tra tới tự cài.")
         return 0
@@ -473,9 +593,10 @@ def run(env, log=print):
 
 # ---------- CLI ----------
 def _print_status(st):
-    kinds = {"source": "git clone (cập nhật bằng git + install.sh)", "app": "MacCleaner.app (cập nhật bằng gói release)",
+    kinds = {"source": "git clone (cập nhật bằng git, rồi install.sh cài lại)", "app": "MacCleaner.app (cập nhật bằng gói release)",
              "other": "khác (không tự cập nhật)"}
-    print(f"Phiên bản : {st['version']} · {kinds[st['kind']]}")
+    print(f"Phiên bản : {st['version']} · {kinds[st['kind']]}"
+          + (f" · theo nhánh {st['follows']} của {st['clone']}" if st.get("follows") else ""))
     sched = f"{'hằng ngày' if st['every'] == 'daily' else 'thứ Hai hằng tuần'} lúc {st['at']}"
     print(f"Tự kiểm tra: {'BẬT · ' + sched + (' · tự cài' if st['install'] else ' · chỉ báo') if st['auto'] else 'tắt'}")
     last = st.get("last") or {}
@@ -483,7 +604,7 @@ def _print_status(st):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last.get("checked_at", 0)))
         print(f"Lần kiểm gần nhất: {when} · "
               + (f"lỗi: {last['error']}" if last.get("error") else
-                 f"có bản mới {last['latest']} ({last['url']})" if last.get("update") else f"mới nhất là {last.get('latest')}"))
+                 f"có bản mới {last['latest']} ({last.get('url') or 'nhánh ' + str(last.get('follows'))})" if last.get("update") else f"mới nhất là {last.get('latest')}"))
     if st.get("schedules"):
         _print_schedules(st["schedules"])
 
@@ -509,7 +630,7 @@ def cli(args, env=None):
             if res.get("error"):
                 raise UpdateError(res["error"])
             if not as_json:
-                print(f"Có bản mới {res['latest']} (đang dùng {res['current']}): {res['url']}\n"
+                print(f"Có bản mới {res['latest']} (đang dùng {res['current']}): {res['url'] or 'nhánh ' + res['follows']}\n"
                       f"Cập nhật: self-update apply --yes" if res["update"] else f"Đang ở bản mới nhất ({res['current']}).")
         elif args.action == "apply":
             last, rel = check(env)
@@ -528,7 +649,7 @@ def cli(args, env=None):
         elif args.action == "auto" and args.state == "on":
             res = auto_on(env, args.every, args.at, args.install, yes=args.yes)
             if not as_json:
-                print(CONSENT)
+                print(res["consent"])
                 sched = f"{'hằng ngày' if res['every'] == 'daily' else 'thứ Hai hằng tuần'} lúc {res['at']}"
                 print(f"{'Đã bật' if args.yes else 'Sẽ bật'}: kiểm tra {sched}, {'tự cài bản mới' if res['install'] else 'chỉ báo khi có bản mới'}"
                       f"\nLaunchAgent: {res['agent']}" + ("" if args.yes else "\nChưa làm gì. Đồng ý thì chạy lại kèm --yes."))

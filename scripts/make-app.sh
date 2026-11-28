@@ -31,6 +31,11 @@ rsync -a --exclude "__pycache__" mclib "$APP/Contents/Resources/"   # maccleaner
 cp Web/board.html "$APP/Contents/Resources/Web/board.html"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # redraw: swift scripts/make-icon.swift
+# install.sh sets BUILT_FROM to the git clone it runs in: the app then updates through that clone (git, then install.sh
+# again) and not from a release zip. A release build leaves it unset — no build-machine path in a published app.
+if [ -n "${BUILT_FROM:-}" ]; then
+  printf '%s\n%s\n' "$BUILT_FROM" "$(git -C "$BUILT_FROM" rev-parse HEAD 2>/dev/null || true)" > "$APP/Contents/Resources/built-from"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
