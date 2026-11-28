@@ -194,13 +194,15 @@ Mỗi mục được xếp vào một trong bốn mức:
 | **Kiểm kê** (`info`) | chỉ liệt kê; xoá được khi bạn chọn đích danh | ứng dụng, plugin, extension đang dùng, git repo, backup mới nhất, cache của app **đang chạy** (đóng app rồi quét lại) |
 | **Bảo vệ** (`protected`) | không bao giờ dọn tự động; chỉ xoá khi bạn chọn đích danh | Keychains, `~/.ssh`, `~/.gnupg`, dữ liệu ứng dụng trong `~/Library`, thư mục ẩn ở home chứa dữ liệu/cấu hình của các tool |
 
+**Cache mọc lại sau mỗi lần dọn** (từ 1.14.0): cache *An toàn* nào đã dọn ít nhất 2 lần trong 14 ngày (mỗi lần từ 100 MB) mà nay đã to lại tới ít nhất một nửa lần dọn trước thì được hạ xuống *Cân nhắc*, kèm số lần đã dọn. Dọn tiếp chỉ khiến app hay macOS dựng lại (tốn CPU, ghi ổ, đầy Thùng rác), nên chỉ dọn khi thật cần chỗ. Mac Cleaner đọc điều này từ log dọn của chính nó.
+
 **Xcode DerivedData** luôn được đề xuất kèm dung lượng nhưng **không bao giờ dọn tự động** (lần build sau sẽ lâu hơn): nó nằm ở nhóm *Cân nhắc*, bạn tự tick mới dọn.
 
 **Chỉ báo, không dọn** (từ 1.13.0, khu *Rác hệ thống* và bảng *Cần bạn quyết* của phân loại): gói cài/cập nhật macOS bị bỏ lại ở gốc ổ (`macOS Install Data`, `Install macOS *.app`), dữ liệu cấp hệ thống của hãng không còn app nào trên máy (`/Library/Application Support/<hãng>`, thư mục ẩn lạ ở gốc ổ) và asset macOS tự tải (`/System/Library/AssetsV2`). Những thứ này cần quyền admin hoặc do macOS quản lý — Mac Cleaner không dùng `sudo`, nên chỉ nêu đường dẫn, dung lượng và lý do để bạn tự quyết.
 
 **Chỉ quét ổ của máy**: lượt quét không đi vào ổ rời, ổ mạng hay ảnh đĩa đang gắn (kể cả khi chúng được gắn bên trong thư mục home).
 
-**Thùng rác**: dọn = chuyển vào Thùng rác, nên ổ chưa trống thêm cho tới khi bạn đổ. Report, bảng phân loại, trang Tổng quan và kết quả `clean --yes` đều ghi Thùng rác đang giữ bao nhiêu.
+**Thùng rác**: dọn = chuyển vào Thùng rác, nên ổ chưa trống thêm cho tới khi bạn đổ. Từ 1.14.0, mỗi lần gọi chuyển tới 200 mục cùng lúc thay vì từng mục một, nên dọn hàng nghìn file nhỏ nhanh hơn hẳn. Report, bảng phân loại, trang Tổng quan và kết quả `clean --yes` đều ghi Thùng rác đang giữ bao nhiêu.
 
 ### Không bao giờ xoá được
 

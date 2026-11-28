@@ -310,6 +310,20 @@ def to_trash(p):
         return str(e)[:200]
 
 
+TRASH_BATCH = 200  # paths per /usr/bin/trash call: bounded (ARG_MAX), and a crash loses at most one batch of log lines
+
+
+def to_trash_many(paths):
+    """Many paths → list of errors (None = moved), same order. /usr/bin/trash takes many paths per call: one process
+    per batch instead of one per item (each spawn costs ~0.5 s, more for a background job). A path still on disk after
+    the call is retried alone through to_trash so it keeps its own error. No /usr/bin/trash or one path → to_trash."""
+    paths = list(paths)
+    if len(paths) < 2 or not os.path.exists(TRASH_BIN):
+        return [to_trash(p) for p in paths]
+    subprocess.run([TRASH_BIN, *paths], capture_output=True, text=True)  # keeps going past a failed path (rc ≠ 0)
+    return [to_trash(p) if os.path.lexists(p) else None for p in paths]
+
+
 def permanent_reason(it):
     """Rào thêm cho xoá vĩnh viễn (mode "permanent"), chạy SAU validate(force=False). Lý do từ chối hoặc None.
     Chỉ mục quét gốc dọn được (safe/review, action "trash"), id khớp report, nằm trong home (sâu ≥ 2 cấp) và thư mục
@@ -375,9 +389,13 @@ def run_action(it, act, permanent=False):
     if isinstance(act, list):
         r = subprocess.run(act, capture_output=True, text=True)
         return None if r.returncode == 0 else (r.stderr or r.stdout).strip()[:200]
-    if p.startswith(os.path.join(HOME, "Library", "LaunchAgents") + "/") and p.endswith(".plist"):
+    if is_launch_agent(p):
         subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}", p], capture_output=True)  # ngừng agent trước khi bỏ plist
     return trash_then_delete(p) if permanent else to_trash(p)
+
+
+def is_launch_agent(p):
+    return p.startswith(os.path.join(HOME, "Library", "LaunchAgents") + "/") and p.endswith(".plist")
 
 
 def select(items, ids=None, categories=None, include_review=False):
@@ -400,7 +418,8 @@ MODES = ("trash", "permanent")
 
 def clean(rep, chosen, yes=False, log=print, force=False, mode="trash"):
     """Dọn các mục đã chọn. yes=False: chỉ xem trước (không chạm gì). Mỗi mục được validate lại; --yes ghi
-    logs/clean-<ts>.jsonl. mode="permanent": thêm rào permanent_reason, xoá hẳn thay vì để trong Thùng rác
+    logs/clean-<ts>.jsonl. Mục chuyển-vào-Thùng-rác thường đi theo lô TRASH_BATCH (một lần gọi /usr/bin/trash),
+    validate ngay trước lô của nó; log ghi sau mỗi lô. mode="permanent": thêm rào permanent_reason, xoá hẳn thay vì để trong Thùng rác
     (không dùng chung với force)."""
     if mode not in MODES:
         raise ValueError(f"mode không hợp lệ: {mode}")
@@ -412,22 +431,47 @@ def clean(rep, chosen, yes=False, log=print, force=False, mode="trash"):
     if yes:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
     running = (running_bundle_ids() | running_names()) if yes else set()
+    queue, moved = [], set()  # queue: [it, status, why, batch?] in report order; moved: paths trashed/queued this run
+
+    def flush():
+        """Trash the queued plain-trash items in one /usr/bin/trash call, run the others one by one, then log all."""
+        nonlocal freed
+        batch = [q for q in queue if q[3]]
+        for q, err in zip(batch, to_trash_many([q[0]["path"] for q in batch])):
+            if err:
+                q[1], q[2] = "error", err
+                moved.discard(q[0]["path"])
+        for it, status, why, _ in queue:
+            if status in ("ok", "dry-run"):
+                freed += it.get("size") or 0
+            res = dict(id=it["id"], path=it["path"], size=it.get("size"), status=status, reason=why or "", mode=mode)
+            results.append(res)
+            log(f"[{status:7}] {fmt(it.get('size')):>9}  {it['path']}" + (f"  ({why})" if why else "")
+                + ("  [xoá vĩnh viễn]" if permanent and status in ("ok", "dry-run") else ""))
+            if yes:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(res, ensure_ascii=False) + "\n")
+        queue.clear()
+
     for it in chosen:
         why = validate(it, force) or (permanent_reason(it) if permanent else None)
         if not why and yes and it.get("category") == "caches" and cache_owner_running(it.get("path", ""), running):
             why = "app sở hữu cache đang chạy — đóng app rồi dọn lại"
+        if not why and yes and any(str(a) in moved for a in Path(it["path"]).parents):
+            why = "nằm trong mục vừa dọn"  # its parent is trashed in this run: the item goes with it
         status = "skip" if why else "dry-run" if not yes else "ok"
-        if not why and yes:
-            err = run_action(it, action_of(it, force), permanent=permanent)
-            if err:
-                status, why = "error", err
-        if status in ("ok", "dry-run"):
-            freed += it.get("size") or 0
-        res = dict(id=it["id"], path=it["path"], size=it.get("size"), status=status, reason=why or "", mode=mode)
-        results.append(res)
-        log(f"[{status:7}] {fmt(it.get('size')):>9}  {it['path']}" + (f"  ({why})" if why else "")
-            + ("  [xoá vĩnh viễn]" if permanent and status in ("ok", "dry-run") else ""))
-        if yes:
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(res, ensure_ascii=False) + "\n")
+        act = action_of(it, force) if status == "ok" else None
+        batch = act == "trash" and not permanent and not is_launch_agent(it["path"])
+        if status == "ok":
+            moved.add(it["path"])
+            if not batch:
+                err = run_action(it, act, permanent=permanent)
+                if err:
+                    status, why = "error", err
+                    moved.discard(it["path"])
+        queue.append([it, status, why, batch])
+        pending = sum(q[3] for q in queue)
+        if pending == 0 or pending >= TRASH_BATCH:  # nothing waits for a batch (preview, skips): print/log right away
+            flush()
+    flush()
     return dict(results=results, freed=freed, log=log_path if yes else None, mode=mode)

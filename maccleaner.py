@@ -561,6 +561,51 @@ def agent_program(path):
 
 
 # ---------- scan ----------
+# Cache that grows back after every clean: cleaning it again only makes the owner rebuild it (CPU, disk, a full Trash).
+REGROW_DAYS = 14             # look at the clean logs of the last 14 days
+REGROW_MIN_CLEANS = 2        # cleaned at least this often in that window…
+REGROW_MIN_BYTES = 100 << 20  # …each time at least 100 MB, and back to at least half the last cleaned size
+
+
+def regrow_history(logs_dir, now=None, days=REGROW_DAYS):
+    """{path: [(time, size), …]} of the successful cleans of at least REGROW_MIN_BYTES in mac-cleaner's own
+    logs/clean-<YYYYmmdd-HHMMSS>.jsonl of the last `days` days, oldest first."""
+    now = time.time() if now is None else now
+    out = {}
+    for f in sorted(glob.glob(os.path.join(logs_dir, "clean-*.jsonl"))):
+        try:
+            ts = time.mktime(time.strptime(Path(f).stem[len("clean-"):], "%Y%m%d-%H%M%S"))
+        except ValueError:
+            continue
+        if ts < now - days * 86400:
+            continue
+        try:
+            lines = open(f, encoding="utf-8").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("status") == "ok" and (e.get("size") or 0) >= REGROW_MIN_BYTES and e.get("path"):
+                out.setdefault(e["path"], []).append((ts, e["size"]))
+    return out
+
+
+def mark_regrowing(items, history):
+    """Safe caches that grew back after REGROW_MIN_CLEANS cleans → "review" with the reason. Changes items in place."""
+    for it in items:
+        cleans = history.get(it.get("path"), [])
+        if (it.get("category") != "caches" or it.get("safety") != "safe" or len(cleans) < REGROW_MIN_CLEANS
+                or (it.get("size") or 0) < max(REGROW_MIN_BYTES, cleans[-1][1] // 2)):
+            continue
+        last = time.strftime("%d/%m", time.localtime(cleans[-1][0]))
+        why = (f"mọc lại sau mỗi lần dọn ({len(cleans)} lần trong {REGROW_DAYS} ngày, gần nhất {last} {fmt(cleans[-1][1])})"
+               " — dọn tiếp chỉ khiến app/macOS dựng lại; dọn khi thật cần chỗ")
+        it.update(safety="review", regrows=len(cleans), note=why + (f" · {it['note']}" if it.get("note") else ""))
+
+
 def scan(log=print, features=None):
     """features: [(tên, module)] từ registry.discover(); None = tự nạp mclib/features/."""
     t0 = time.time()
@@ -602,6 +647,7 @@ def scan(log=print, features=None):
         if i["kind"] == "trash":
             measured, i["note"] = trash_state(i["size"])
             trash = dict(size=(i["size"] or 0) if measured else None, measured=measured)
+    mark_regrowing(items, regrow_history(os.path.join(safety.DATA, "logs")))
     feats = registry.collect_all(registry.ReportContext(items=items, log=log),
                                  registry.discover() if features is None else features)
     usage = shutil.disk_usage(DATA_VOL if os.path.isdir(DATA_VOL) else "/")
