@@ -139,7 +139,7 @@ Comparison with CleanMyMac: [CLEANMYMAC-PARITY.md](CLEANMYMAC-PARITY.md).
 | Tier | Meaning | Examples |
 |---|---|---|
 | `safe` | cleaning loses no data, the app recreates it | `~/Library/Caches/*` (macOS's own `com.apple.*` caches are `review`), `~/Library/Logs/*`, caches inside Containers, unavailable simulators, old backups (a newer one exists), obsolete editor extensions |
-| `review` | cleanable, worth a look first | **Xcode DerivedData** (always proposed, never cleaned automatically — the next build is slower), build artifacts (node_modules, Pods, .venv…; used within 7 days → `info`), caches that take long to download again (`ms-playwright`, `JetBrains`), .dmg/.pkg/.xip installers, iOS DeviceSupport, Archives, `~/.cache/*`, old extension versions, app leftovers (Containers, Preferences, `Application Support/<bundle id>` — only when the app is gone, Spotlight does not find it either, and nothing was written for 30+ days), orphaned LaunchAgents (their program no longer exists), `/Library/Caches` |
+| `review` | cleanable, worth a look first | **caches that grow back after every clean** (a `safe` cache cleaned at least twice in the last 14 days, ≥ 100 MB each time, and back to at least half its last cleaned size — read from mac-cleaner's own `logs/clean-*.jsonl`; cleaning it again only makes its owner rebuild it), **Xcode DerivedData** (always proposed, never cleaned automatically — the next build is slower), build artifacts (node_modules, Pods, .venv…; used within 7 days → `info`), caches that take long to download again (`ms-playwright`, `JetBrains`), .dmg/.pkg/.xip installers, iOS DeviceSupport, Archives, `~/.cache/*`, old extension versions, app leftovers (Containers, Preferences, `Application Support/<bundle id>` — only when the app is gone, Spotlight does not find it either, and nothing was written for 30+ days), orphaned LaunchAgents (their program no longer exists), `/Library/Caches` |
 | `info` | inventory (deletable when picked by id) | applications, plugins, extensions in use, git, the newest backup |
 | `protected` | never cleaned automatically (only when picked by id) | caches that are live data: `~/Library/Caches/pypoetry` (virtualenvs), `org.R-project.R` (renv), `com.apple.FontRegistry`, `com.apple.Spotlight`; Keychains, `~/.ssh`, `~/.gnupg`; **every folder in `~/Library` other than** `Caches`, `Logs`, `Containers`, `Group Containers`, `Preferences`, `Developer` (application data, sync folders…); **every hidden folder in home other than** the cache areas `~/.cache`, `~/.npm`, `~/.gradle/caches` (data, models, configuration of tools) |
 
@@ -165,8 +165,11 @@ mac-cleaner (no code copied).
 ## 6. Deletion paths
 
 - **Trash (default).** `/usr/bin/trash` on macOS 15+; on macOS 13–14 the item is moved straight into `~/.Trash`.
-  Recoverable until the Trash is emptied. Every run writes `logs/clean-<ts>.jsonl` (id, path, size, status, reason,
-  mode per item).
+  Recoverable until the Trash is emptied. Plain move-to-Trash items go in batches of up to 200 paths per
+  `/usr/bin/trash` call (one process per batch, not per item); a path still on disk after the call is retried alone so
+  it keeps its own error, and an item inside a folder trashed earlier in the same run is `skip`. Every item is
+  re-checked right before its batch, and every run writes `logs/clean-<ts>.jsonl` (id, path, size, status, reason,
+  mode per item, written after each batch).
 - **Permanent (`clean --mode permanent`).** Each item passes every Trash check plus its own gate: only root-scan items
   that are `safe`/`review` with the move-to-Trash action, id matching the path, inside home at least 2 levels deep, real
   parent folder not pointing outside home; never combined with `--force`. The item is renamed into `~/.Trash` and then

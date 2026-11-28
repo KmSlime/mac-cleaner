@@ -238,6 +238,7 @@ class Execute(Fixture):
                 mock.patch.object(safety, "running_bundle_ids", return_value=set()), \
                 mock.patch.object(U, "ps_lines", return_value=[]), \
                 mock.patch.object(U, "pkg_ids", return_value=[]), \
+                mock.patch.object(safety, "TRASH_BIN", os.path.join(self.home, "no-trash-bin")), \
                 mock.patch.object(safety, "to_trash", side_effect=self.trashed.append) as tt, \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             rc = mc.main(["uninstall", *argv])
