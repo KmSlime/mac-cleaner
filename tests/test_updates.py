@@ -7,6 +7,7 @@ import plistlib
 import ssl
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import unittest
 import urllib.error
 from unittest import mock

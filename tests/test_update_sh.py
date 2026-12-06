@@ -5,6 +5,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

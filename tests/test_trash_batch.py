@@ -6,6 +6,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import time
 import unittest
 from unittest import mock
