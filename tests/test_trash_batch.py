@@ -122,6 +122,69 @@ class Batch(unittest.TestCase):
         self.assertTrue(all(os.path.exists(i["path"]) for i in items))
 
 
+class FeatureBatch(unittest.TestCase):
+    """featclean.clean (feature items, e.g. junk:<kind>) batches its plain Trash moves the same way."""
+    setUp, tearDown, calls = Batch.setUp, Batch.tearDown, Batch.calls
+
+    def fe(self, path, kind="app-cache", size=10):
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, "f"), "w") as f:
+            f.write("x")
+        return mc.registry.entry("junk", path, safety="safe", delete_mode="trash", kind=kind, size=size)
+
+    def caches(self, n):
+        return [self.fe(os.path.join(self.home, "Library", "Caches", f"com.example.f{i}")) for i in range(n)]
+
+    def run_clean(self, entries, **kw):
+        return mc.featclean.clean(entries, yes=True, log=lambda *_: None, running=set(),
+                                  log_path=os.path.join(self.home, "data", "clean.jsonl"), **kw)
+
+    def test_feature_items_go_in_one_trash_call_and_each_is_logged(self):
+        entries = self.caches(5)
+        res = self.run_clean(entries)
+        self.assertEqual(self.calls(), [5])
+        self.assertEqual([r["status"] for r in res["results"]], ["ok"] * 5)
+        self.assertEqual([r["path"] for r in res["results"]], [e["path"] for e in entries])
+        self.assertEqual(res["freed"], 50)
+        self.assertFalse(any(os.path.exists(e["path"]) for e in entries))
+        self.assertEqual(len(open(res["log"]).read().splitlines()), 5)
+
+    def test_feature_batches_are_bounded(self):
+        with mock.patch.object(S, "TRASH_BATCH", 2):
+            res = self.run_clean(self.caches(5))
+        self.assertEqual(self.calls(), [2, 2, 1])
+        self.assertEqual(len(open(res["log"]).read().splitlines()), 5)
+
+    def test_launch_agent_and_permanent_items_are_not_batched(self):
+        entries = self.caches(2)
+        agent = os.path.join(self.home, "Library", "LaunchAgents", "com.example.agent.plist")
+        os.makedirs(os.path.dirname(agent))
+        open(agent, "w").close()
+        entries.insert(1, mc.registry.entry("junk", agent, safety="review", delete_mode="trash", kind="agent-leftover", size=1))
+        perm = self.fe(os.path.join(self.home, "Library", "Caches", "com.example.perm"))
+        entries.append(dict(perm, safety="review", delete_mode="permanent"))
+        with mock.patch.object(S, "run_action", return_value=None) as ra:  # no real launchctl bootout
+            res = self.run_clean(entries, force=True, permanent=True)
+        self.assertEqual([c.args[0]["path"] for c in ra.call_args_list], [agent])
+        self.assertEqual(self.calls(), [2])  # only the two plain caches
+        self.assertEqual([r["status"] for r in res["results"]], ["ok"] * 4)
+        self.assertFalse(os.path.exists(perm["path"]))  # removed for good, not via the Trash binary
+
+    def test_feature_child_of_an_item_trashed_in_the_same_run_is_skipped_not_counted(self):
+        parent = self.caches(1)[0]
+        child = self.fe(os.path.join(parent["path"], "sub"), size=4)
+        res = self.run_clean([parent, child])
+        self.assertEqual([r["status"] for r in res["results"]], ["ok", "skip"])
+        self.assertEqual(res["freed"], 10)
+        self.assertEqual(self.calls(), [1])
+
+    def test_feature_preview_touches_nothing(self):
+        entries = self.caches(3)
+        res = mc.featclean.clean(entries, yes=False, log=lambda *_: None, running=set())
+        self.assertEqual([r["status"] for r in res["results"]], ["dry-run"] * 3)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(all(os.path.exists(e["path"]) for e in entries))
+
 class Regrow(unittest.TestCase):
     GB = 1 << 30
 
