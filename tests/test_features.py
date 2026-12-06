@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import types
 import unittest
 

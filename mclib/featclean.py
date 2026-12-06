@@ -3,7 +3,8 @@
 Luật (không đổi được bằng cờ):
 - `list-only` và `protected` không bao giờ bị dọn, kể cả --force;
 - `permanent` (xoá hẳn, không hoàn tác) chỉ chạy khi có thêm cờ --permanent;
-- `trash`: kiểm lại bằng safety.validate rồi safety.run_action → Thùng rác (LaunchAgent được bootout trước);
+- `trash`: kiểm lại bằng safety.validate rồi → Thùng rác theo lô (safety.to_trash_many); LaunchAgent đi riêng qua
+  safety.run_action (bootout trước);
 - app sở hữu mục đang chạy (khai qua khoá `owners` / `lock_dir` của mục) → bỏ qua;
 - ghi vào cùng logs/clean-<ts>.jsonl với mục gốc, cùng định dạng.
 
@@ -15,6 +16,7 @@ import os
 import re
 import shutil
 import time
+from pathlib import Path
 
 from . import safety as S
 
@@ -107,12 +109,35 @@ def remove_permanent(p):
 
 
 def clean(chosen, yes=False, log=print, force=False, permanent=False, log_path=None, running=None):
-    """Như safety.clean nhưng cho mục feature. yes=False: chỉ xem trước. running: tập tên app đang chạy (test)."""
+    """Như safety.clean nhưng cho mục feature. yes=False: chỉ xem trước. running: tập tên app đang chạy (test).
+    Like safety.clean, plain-trash items go to the Trash in batches of S.TRASH_BATCH (one /usr/bin/trash call);
+    LaunchAgents (bootout first) and permanent deletes still run one by one. Results and log keep the input order."""
     results, freed = [], 0
     if yes:
         log_path = log_path or os.path.join(S.DATA, "logs", "clean-" + time.strftime("%Y%m%d-%H%M%S") + ".jsonl")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
     names = running_names() if running is None and chosen else (running or set())
+    queue, moved = [], set()  # queue: [entry, status, why, batch?] in input order; moved: paths trashed/queued this run
+
+    def flush():
+        nonlocal freed
+        batch = [q for q in queue if q[3]]
+        for q, err in zip(batch, S.to_trash_many([q[0]["path"] for q in batch])):
+            if err:
+                q[1], q[2] = "error", err
+                moved.discard(q[0]["path"])
+        for e, status, why, _ in queue:
+            if status in ("ok", "dry-run"):
+                freed += e.get("size") or 0
+            res = dict(id=e["id"], path=e["path"], size=e.get("size"), status=status, reason=why or "",
+                       feature=e.get("feature", ""), delete_mode=e.get("delete_mode"))
+            results.append(res)
+            log(f"[{status:7}] {S.fmt(e.get('size')):>9}  {e['path']}" + (f"  ({why})" if why else ""))
+            if yes:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(res, ensure_ascii=False) + "\n")
+        queue.clear()
+
     for e in chosen:
         mode, it = e.get("delete_mode"), as_item(e)
         if mode not in ("trash", "permanent") or e.get("safety") == "protected":
@@ -123,18 +148,20 @@ def clean(chosen, yes=False, log=print, force=False, permanent=False, log_path=N
             why = S.validate(it, force)
         if not why and owner_running(e, names):
             why = "app sở hữu đang chạy — đóng app rồi dọn lại"
+        if not why and yes and any(str(a) in moved for a in Path(e["path"]).parents):
+            why = "nằm trong mục vừa dọn"  # its parent is trashed in this run: the item goes with it
         status = "skip" if why else "dry-run" if not yes else "ok"
-        if not why and yes:
-            err = S.run_action(it, "trash") if mode == "trash" else remove_permanent(e["path"])
-            if err:
-                status, why = "error", err
-        if status in ("ok", "dry-run"):
-            freed += e.get("size") or 0
-        res = dict(id=e["id"], path=e["path"], size=e.get("size"), status=status, reason=why or "",
-                   feature=e.get("feature", ""), delete_mode=mode)
-        results.append(res)
-        log(f"[{status:7}] {S.fmt(e.get('size')):>9}  {e['path']}" + (f"  ({why})" if why else ""))
-        if yes:
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(res, ensure_ascii=False) + "\n")
+        batch = status == "ok" and mode == "trash" and not S.is_launch_agent(e["path"])
+        if status == "ok":
+            moved.add(e["path"])
+            if not batch:
+                err = S.run_action(it, "trash") if mode == "trash" else remove_permanent(e["path"])
+                if err:
+                    status, why = "error", err
+                    moved.discard(e["path"])
+        queue.append([e, status, why, batch])
+        pending = sum(q[3] for q in queue)
+        if pending == 0 or pending >= S.TRASH_BATCH:  # nothing waits for a batch (preview, skips): print/log now
+            flush()
+    flush()
     return dict(results=results, freed=freed, log=log_path if yes else None)

@@ -8,6 +8,7 @@ import os
 import plistlib
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import time
 import unittest
 from importlib.machinery import SourceFileLoader

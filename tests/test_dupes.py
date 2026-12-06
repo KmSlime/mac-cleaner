@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import time
 import unittest
 

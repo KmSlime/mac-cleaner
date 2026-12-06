@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import _tmproot  # noqa: F401  -- pins temp fixtures to /tmp, see tests/_tmproot.py
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
