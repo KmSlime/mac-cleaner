@@ -1,7 +1,7 @@
 """Pin the suite's temp files to /tmp, whatever TMPDIR says.
 
-safety judges a path by where it lives: under a hidden folder of the real home (Ciel sets
-TMPDIR=~/.config/ciel/junk/tmp) every fixture is "protected", and under /var/ (macOS's default
+safety judges a path by where it lives: under a hidden folder of the real home (a tool that
+points TMPDIR at e.g. ~/.config/<tool>/tmp) every fixture is "protected", and under /var/ (macOS's default
 TMPDIR, /var/folders/...) every fixture is hard-denied. Fixtures made there fail tests that have
 nothing to do with TMPDIR. Every test module that uses tempfile imports this module first.
 
